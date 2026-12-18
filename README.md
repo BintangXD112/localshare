@@ -3,14 +3,14 @@
 Kirim file dari iPhone ke PC melalui jaringan lokal langsung dari browser.
 
 - [Situs produksi](https://share.bintangxd.my.id)
-- [Preview dengan transfer multipart dan indikator kecepatan](https://simple-localshare-pts57l60l-bintangxd112s-projects.vercel.app)
+- [Preview dengan simpan langsung ke disk](https://simple-localshare-9gwvyzcky-bintangxd112s-projects.vercel.app)
 
 ## Cara pakai
 
 1. Sambungkan iPhone dan PC ke jaringan lokal yang sama. Buka URL yang sama di kedua perangkat. Koneksi internet diperlukan untuk memuat halaman dan menukar data pairing.
 2. Di iPhone, pilih **Kirim dari iPhone**. Kode delapan karakter berlaku selama tiga menit.
 3. Di PC, pilih **Terima di PC**, masukkan kode dari iPhone, lalu klik **Hubungkan**.
-4. Setelah status **Terhubung** muncul, pilih file di iPhone dan klik **Kirim file**. Klik **Unduh** di PC setelah file diterima.
+4. Setelah status **Terhubung** muncul, pilih file di iPhone dan klik **Kirim file**. Di PC, pilih **Simpan langsung ke disk** jika tersedia, atau gunakan unduhan browser.
 
 Jika koneksi lokal gagal, pastikan kedua tab tetap terbuka, gunakan jaringan yang mengizinkan komunikasi antarperangkat, dan izinkan akses jaringan lokal jika browser memintanya. Jaringan Wi-Fi tamu sering mengisolasi perangkat.
 
@@ -18,9 +18,10 @@ Jika koneksi lokal gagal, pastikan kedua tab tetap terbuka, gunakan jaringan yan
 
 - Satu kode pairing, status koneksi per tahap, dan tombol **Coba lagi**.
 - File di atas 500 MB (500.000.000 byte) dikirim dalam beberapa bagian. Browser PC merakit bagian tersebut menjadi satu unduhan dengan nama file asli.
-- Indikator upload di iPhone dan download di PC selama transfer.
+- Kecepatan upload dan download, jumlah MB, serta estimasi waktu selama transfer.
+- SHA-256 memverifikasi setiap blok. Browser yang mendukung pemilih file dapat menulis blok yang sudah lolos verifikasi langsung ke disk.
 
-Perakitan menggunakan memori browser PC. File besar memerlukan memori yang cukup, dan transfer yang terputus harus dimulai ulang. Perakitan multipart telah diuji dengan simulasi dan hasilnya identik byte demi byte. Transfer file besar melalui Safari di iPhone fisik ke PC masih perlu diuji.
+Mode unduhan browser merakit file di memori PC. Mode simpan ke disk menulis data bertahap. Transfer yang terputus harus dimulai ulang. Perakitan multipart telah diuji dengan simulasi dan hasilnya identik byte demi byte. Transfer file besar melalui Safari di iPhone fisik ke PC masih perlu diuji.
 
 ## Arsitektur
 
