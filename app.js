@@ -1,7 +1,7 @@
 const ui = Object.fromEntries(
   [...document.querySelectorAll('[id]')].map(element => [element.id, element]),
 );
-const maxSize = 100 * 1024 * 1024;
+const partSize = 500_000_000;
 const chunkSize = 16 * 1024;
 const downloads = [];
 let peer;
@@ -22,6 +22,21 @@ function status(message, stage) {
 function progress(message, fraction = 0) {
   ui['progress-label'].textContent = message;
   ui.progress.value = fraction;
+  ui.speed.textContent = '';
+}
+
+function transferProgress(transfer, direction, bytes) {
+  const now = performance.now();
+  if (bytes !== transfer.size && now - transfer.updated < 250) return;
+  transfer.updated = now;
+  progress(direction + ' ' + transfer.name, transfer.size ? bytes / transfer.size : 1);
+  const rate = bytes / Math.max(now - transfer.started, 1) / 1000;
+  const unit = rate >= 1 ? 'MB/dtk' : 'KB/dtk';
+  const label = direction === 'Mengirim' ? 'Upload' : 'Download';
+  const count = Math.ceil(transfer.size / partSize);
+  const part = Math.max(1, Math.ceil(bytes / partSize));
+  ui.speed.textContent = label + ': ' + (rate >= 1 ? rate.toFixed(1) : (rate * 1000).toFixed(0)) +
+    ' ' + unit + (count > 1 ? ' · Bagian ' + part + ' dari ' + count : '');
 }
 
 function fail(error) {
@@ -230,12 +245,13 @@ async function join(event) {
 function handleMessage(data) {
   if (typeof data !== 'string') {
     if (role !== 'receiver' || !(data instanceof ArrayBuffer) || !receiving ||
-        data.byteLength > chunkSize || receiving.bytes + data.byteLength > receiving.size) {
+        data.byteLength > chunkSize || !data.byteLength ||
+        receiving.bytes + data.byteLength > receiving.partEnd) {
       throw new Error('Potongan file tidak valid.');
     }
     receiving.chunks.push(data);
     receiving.bytes += data.byteLength;
-    progress('Menerima ' + receiving.name, receiving.bytes / receiving.size);
+    transferProgress(receiving, 'Menerima', receiving.bytes);
     return;
   }
   const message = JSON.parse(data);
@@ -245,14 +261,29 @@ function handleMessage(data) {
   }
   if (role === 'receiver' && message.type === 'file' && !receiving &&
       typeof message.name === 'string' && message.name.length <= 255 &&
-      Number.isSafeInteger(message.size) && message.size >= 0 && message.size <= maxSize) {
-    receiving = { name: message.name || 'file', size: message.size, bytes: 0, chunks: [] };
+      Number.isSafeInteger(message.size) && message.size >= 0) {
+    receiving = {
+      name: message.name || 'file', size: message.size, bytes: 0, partEnd: 0,
+      chunks: [], parts: [], started: performance.now(), updated: 0,
+    };
     progress('Menerima ' + receiving.name);
     return;
   }
-  if (role === 'receiver' && message.type === 'end' && receiving && receiving.size === receiving.bytes) {
-    const { name, chunks } = receiving;
-    const url = URL.createObjectURL(new Blob(chunks, { type: 'application/octet-stream' }));
+  if (role === 'receiver' && message.type === 'part' && receiving &&
+      receiving.bytes === receiving.partEnd && !receiving.chunks.length && receiving.bytes < receiving.size &&
+      message.size === Math.min(partSize, receiving.size - receiving.bytes)) {
+    receiving.partEnd += message.size;
+    return;
+  }
+  if (role === 'receiver' && message.type === 'part-end' && receiving &&
+      receiving.chunks.length && receiving.bytes === receiving.partEnd) {
+    receiving.parts.push(new Blob(receiving.chunks));
+    receiving.chunks = [];
+    return;
+  }
+  if (role === 'receiver' && message.type === 'end' && receiving && receiving.size === receiving.bytes && !receiving.chunks.length) {
+    const { name, parts } = receiving;
+    const url = URL.createObjectURL(new Blob(parts, { type: 'application/octet-stream' }));
     downloads.push(url);
     const item = document.createElement('li');
     const link = document.createElement('a');
@@ -286,20 +317,24 @@ async function sendFiles() {
     progress('Pilih file setelah kedua perangkat terhubung.');
     return;
   }
-  if (files.some(file => file.size > maxSize)) {
-    progress('Ukuran maksimum adalah 100 MiB per file.');
-    return;
-  }
   ui.send.disabled = true;
   try {
     for (const file of files) {
       progress('Mengirim ' + file.name);
       activeChannel.send(JSON.stringify({ type: 'file', name: file.name.slice(0, 255), size: file.size }));
-      for (let offset = 0; offset < file.size; offset += chunkSize) {
-        await waitForBuffer(activeChannel);
-        const chunk = await file.slice(offset, offset + chunkSize).arrayBuffer();
-        activeChannel.send(chunk);
-        progress('Mengirim ' + file.name, (offset + chunk.byteLength) / file.size);
+      const transfer = { name: file.name, size: file.size, started: performance.now(), updated: 0 };
+      for (let start = 0; start < file.size;) {
+        const size = Math.min(partSize, file.size - start);
+        const end = start + size;
+        activeChannel.send(JSON.stringify({ type: 'part', size }));
+        for (let offset = start; offset < end; offset += chunkSize) {
+          await waitForBuffer(activeChannel);
+          const chunk = await file.slice(offset, Math.min(end, offset + chunkSize)).arrayBuffer();
+          activeChannel.send(chunk);
+          transferProgress(transfer, 'Mengirim', offset + chunk.byteLength);
+        }
+        activeChannel.send(JSON.stringify({ type: 'part-end' }));
+        start = end;
       }
       await new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error('PC belum mengonfirmasi penerimaan file.')), 30000);
