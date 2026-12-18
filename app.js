@@ -1,6 +1,7 @@
 const ui = Object.fromEntries(
   [...document.querySelectorAll('[id]')].map(element => [element.id, element]),
 );
+const batchSize = 1024 * 1024;
 const partSize = 500_000_000;
 const chunkSize = 16 * 1024;
 const downloads = [];
@@ -35,8 +36,11 @@ function transferProgress(transfer, direction, bytes) {
   const label = direction === 'Mengirim' ? 'Upload' : 'Download';
   const count = Math.ceil(transfer.size / partSize);
   const part = Math.max(1, Math.ceil(bytes / partSize));
-  ui.speed.textContent = label + ': ' + (rate >= 1 ? rate.toFixed(1) : (rate * 1000).toFixed(0)) +
-    ' ' + unit + (count > 1 ? ' · Bagian ' + part + ' dari ' + count : '');
+  const seconds = bytes ? Math.ceil((transfer.size - bytes) / (bytes * 1000 / Math.max(now - transfer.started, 1))) : 0;
+  const remaining = seconds > 0 ? ' · ~' + (seconds < 60 ? seconds + ' dtk' : Math.ceil(seconds / 60) + ' mnt') : '';
+  ui.speed.textContent = (bytes / 1e6).toFixed(1) + ' / ' + (transfer.size / 1e6).toFixed(1) +
+    ' MB · ' + label + ': ' + (rate >= 1 ? rate.toFixed(1) : (rate * 1000).toFixed(0)) +
+    ' ' + unit + (count > 1 ? ' · Bagian ' + part + ' dari ' + count : '') + remaining;
 }
 
 function fail(error) {
@@ -55,7 +59,9 @@ function reset() {
   channel?.close();
   previous?.close();
   channel = undefined;
+  receiving?.writer?.abort().catch(() => {});
   receiving = undefined;
+  ui['save-options'].hidden = true;
   acknowledgement?.reject(new Error('Koneksi terputus.'));
   ui.pairing.hidden = true;
   ui.incoming.hidden = true;
@@ -147,12 +153,12 @@ function attachChannel(current, dataChannel) {
   dataChannel.onclose = () => {
     if (current === peer) fail(new Error('Koneksi ditutup.'));
   };
-  dataChannel.onmessage = event => {
+  dataChannel.onmessage = async event => {
     if (current !== peer) return;
     try {
-      handleMessage(event.data);
+      await handleMessage(event.data, dataChannel);
     } catch (error) {
-      fail(error);
+      if (current === peer) fail(error);
     }
   };
 }
@@ -242,62 +248,138 @@ async function join(event) {
   }
 }
 
-function handleMessage(data) {
-  if (typeof data !== 'string') {
-    if (role !== 'receiver' || !(data instanceof ArrayBuffer) || !receiving ||
-        data.byteLength > chunkSize || !data.byteLength ||
-        receiving.bytes + data.byteLength > receiving.partEnd) {
-      throw new Error('Potongan file tidak valid.');
+async function checksum(buffer) {
+  const hash = await crypto.subtle.digest('SHA-256', buffer);
+  return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function chooseDestination(useDisk) {
+  const file = receiving;
+  const activeChannel = channel;
+  if (!file || file.ready) return;
+  ui['save-options'].hidden = true;
+  try {
+    if (useDisk) {
+      const suggestedName = file.name.replace(/[<>:"/\\|?*]/g, '_').replace(/^\.+|[. ]+$/g, '') || 'file';
+      const handle = await window.showSaveFilePicker({ suggestedName });
+      const writer = await handle.createWritable();
+      if (receiving !== file) {
+        await writer.abort();
+        return;
+      }
+      file.writer = writer;
+      file.savedName = handle.name;
     }
-    receiving.chunks.push(data);
-    receiving.bytes += data.byteLength;
-    transferProgress(receiving, 'Menerima', receiving.bytes);
+    file.ready = true;
+    file.started = performance.now();
+    activeChannel.send(JSON.stringify({ type: 'ready' }));
+    progress('Menerima ' + file.name);
+  } catch (error) {
+    if (receiving !== file) return;
+    if (useDisk && !file.writer) {
+      ui['save-options'].hidden = false;
+      progress(error.name === 'AbortError' ? 'Pilih lokasi untuk melanjutkan.' : 'Lokasi tidak bisa ditulis. Pilih lokasi lain atau unduh lewat browser.');
+    } else {
+      fail(error);
+    }
+  }
+}
+
+async function handleMessage(data, activeChannel) {
+  const file = receiving;
+  if (typeof data !== 'string') {
+    if (role !== 'receiver' || !(data instanceof ArrayBuffer) || !file?.ready || file.busy ||
+        !data.byteLength || data.byteLength > chunkSize || file.bytes + data.byteLength > file.partEnd ||
+        file.pending + data.byteLength > batchSize) throw new Error('Potongan file tidak valid.');
+    file.chunks.push(data);
+    file.pending += data.byteLength;
+    file.bytes += data.byteLength;
     return;
   }
   const message = JSON.parse(data);
-  if (role === 'sender' && message.type === 'saved' && acknowledgement) {
+  if (role === 'sender' && acknowledgement?.type === message.type) {
     acknowledgement.resolve();
     return;
   }
-  if (role === 'receiver' && message.type === 'file' && !receiving &&
+  if (role === 'receiver' && message.type === 'file' && !file &&
       typeof message.name === 'string' && message.name.length <= 255 &&
       Number.isSafeInteger(message.size) && message.size >= 0) {
     receiving = {
       name: message.name || 'file', size: message.size, bytes: 0, partEnd: 0,
-      chunks: [], parts: [], started: performance.now(), updated: 0,
+      pending: 0, chunks: [], parts: [], updated: 0,
     };
-    progress('Menerima ' + receiving.name);
+    if (typeof window.showSaveFilePicker === 'function') {
+      progress('Pilih cara menyimpan ' + receiving.name);
+      ui['save-options'].hidden = false;
+    } else {
+      await chooseDestination(false);
+    }
     return;
   }
-  if (role === 'receiver' && message.type === 'part' && receiving &&
-      receiving.bytes === receiving.partEnd && !receiving.chunks.length && receiving.bytes < receiving.size &&
-      message.size === Math.min(partSize, receiving.size - receiving.bytes)) {
-    receiving.partEnd += message.size;
+  if (role !== 'receiver' || !file?.ready || file.busy) throw new Error('Pesan transfer tidak valid.');
+  if (message.type === 'part' && file.bytes === file.partEnd && !file.pending &&
+      file.bytes < file.size && message.size === Math.min(partSize, file.size - file.bytes)) {
+    file.partEnd += message.size;
     return;
   }
-  if (role === 'receiver' && message.type === 'part-end' && receiving &&
-      receiving.chunks.length && receiving.bytes === receiving.partEnd) {
-    receiving.parts.push(new Blob(receiving.chunks));
-    receiving.chunks = [];
+  if (message.type === 'verify' && file.pending && message.bytes === file.bytes) {
+    file.busy = true;
+    const block = new Blob(file.chunks);
+    if (await checksum(await block.arrayBuffer()) !== message.hash) throw new Error('Data file tidak cocok. Kirim ulang file.');
+    if (receiving !== file) return;
+    if (file.writer) await file.writer.write(block);
+    else file.parts.push(block);
+    if (receiving !== file) return;
+    file.chunks = [];
+    file.pending = 0;
+    file.busy = false;
+    transferProgress(file, 'Menerima', file.bytes);
+    activeChannel.send(JSON.stringify({ type: 'verified' }));
     return;
   }
-  if (role === 'receiver' && message.type === 'end' && receiving && receiving.size === receiving.bytes && !receiving.chunks.length) {
-    const { name, parts } = receiving;
-    const url = URL.createObjectURL(new Blob(parts, { type: 'application/octet-stream' }));
-    downloads.push(url);
+  if (message.type === 'end' && file.size === file.bytes && !file.pending) {
+    file.busy = true;
     const item = document.createElement('li');
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = name;
-    link.textContent = 'Unduh ' + name;
-    item.append(link);
+    if (file.writer) {
+      await file.writer.close();
+      if (receiving !== file) return;
+      item.textContent = 'Tersimpan di disk: ' + file.savedName;
+    } else {
+      const url = URL.createObjectURL(new Blob(file.parts, { type: 'application/octet-stream' }));
+      downloads.push(url);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = file.name;
+      link.textContent = 'Unduh ' + file.name;
+      item.append(link);
+    }
     ui.downloads.append(item);
     receiving = undefined;
-    channel.send(JSON.stringify({ type: 'saved' }));
-    progress('File siap diunduh.', 1);
+    activeChannel.send(JSON.stringify({ type: 'saved' }));
+    progress(file.writer ? 'File terverifikasi dan tersimpan.' : 'File terverifikasi dan siap diunduh.', 1);
     return;
   }
   throw new Error('Pesan transfer tidak valid.');
+}
+
+async function sendAndWait(activeChannel, message, type, timeout = 30000) {
+  try {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('PC belum mengonfirmasi. Periksa halaman penerima.')), timeout);
+      acknowledgement = {
+        type,
+        resolve: () => { clearTimeout(timer); resolve(); },
+        reject: error => { clearTimeout(timer); reject(error); },
+      };
+      try {
+        activeChannel.send(JSON.stringify(message));
+      } catch (error) {
+        acknowledgement.reject(error);
+      }
+    });
+  } finally {
+    if (channel === activeChannel) acknowledgement = undefined;
+  }
 }
 
 async function waitForBuffer(activeChannel) {
@@ -320,35 +402,28 @@ async function sendFiles() {
   ui.send.disabled = true;
   try {
     for (const file of files) {
-      progress('Mengirim ' + file.name);
-      activeChannel.send(JSON.stringify({ type: 'file', name: file.name.slice(0, 255), size: file.size }));
+      progress('Menunggu PC memilih lokasi untuk ' + file.name);
+      await sendAndWait(activeChannel, { type: 'file', name: file.name.slice(0, 255), size: file.size }, 'ready', 180000);
       const transfer = { name: file.name, size: file.size, started: performance.now(), updated: 0 };
       for (let start = 0; start < file.size;) {
         const size = Math.min(partSize, file.size - start);
         const end = start + size;
         activeChannel.send(JSON.stringify({ type: 'part', size }));
-        for (let offset = start; offset < end; offset += chunkSize) {
-          await waitForBuffer(activeChannel);
-          const chunk = await file.slice(offset, Math.min(end, offset + chunkSize)).arrayBuffer();
-          activeChannel.send(chunk);
-          transferProgress(transfer, 'Mengirim', offset + chunk.byteLength);
+        for (let offset = start; offset < end;) {
+          const next = Math.min(end, offset + batchSize);
+          const block = await file.slice(offset, next).arrayBuffer();
+          const hash = await checksum(block);
+          for (let index = 0; index < block.byteLength; index += chunkSize) {
+            await waitForBuffer(activeChannel);
+            activeChannel.send(block.slice(index, index + chunkSize));
+          }
+          await sendAndWait(activeChannel, { type: 'verify', bytes: next, hash }, 'verified');
+          transferProgress(transfer, 'Mengirim', next);
+          offset = next;
         }
-        activeChannel.send(JSON.stringify({ type: 'part-end' }));
         start = end;
       }
-      await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('PC belum mengonfirmasi penerimaan file.')), 30000);
-        acknowledgement = {
-          resolve: () => { clearTimeout(timer); resolve(); },
-          reject: error => { clearTimeout(timer); reject(error); },
-        };
-        try {
-          activeChannel.send(JSON.stringify({ type: 'end' }));
-        } catch (error) {
-          acknowledgement.reject(error);
-        }
-      });
-      acknowledgement = undefined;
+      await sendAndWait(activeChannel, { type: 'end' }, 'saved');
     }
     if (channel === activeChannel) {
       ui.files.value = '';
@@ -376,6 +451,8 @@ ui['switch-role'].onclick = () => {
 };
 ui.join.onsubmit = join;
 ui.send.onclick = sendFiles;
+ui['save-disk'].onclick = () => chooseDestination(true);
+ui['save-browser'].onclick = () => chooseDestination(false);
 ui.copy.onclick = async () => {
   try {
     await navigator.clipboard.writeText(ui.local.textContent);
