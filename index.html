@@ -49,11 +49,12 @@
 <section id="transfer" aria-labelledby="transfer-title" hidden>
 <h2 id="transfer-title">Transfer file</h2>
 <div id="upload" hidden>
-<label for="files">Pilih file hingga 100 MiB per file</label>
+<label for="files">Pilih file. File di atas 500 MB dibagi otomatis.</label>
 <input id="files" type="file" multiple>
 <button id="send" type="button">Kirim file</button>
 </div>
 <p id="progress-label" role="status"></p>
+<p id="speed"></p>
 <progress id="progress" max="1" value="0" aria-label="Progres transfer"></progress>
 <ul id="downloads"></ul>
 </section>
