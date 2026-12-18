@@ -45,6 +45,7 @@
 <button id="retry" type="button" hidden>Coba lagi</button>
 <button id="switch-role" class="secondary" type="button" hidden>Ganti peran</button>
 </div>
+<p id="file-count" role="status" hidden></p>
 </section>
 <section id="transfer" aria-labelledby="transfer-title" hidden>
 <h2 id="transfer-title">Transfer file</h2>
@@ -61,6 +62,8 @@
 <p id="speed"></p>
 <progress id="progress" max="1" value="0" aria-label="Progres transfer"></progress>
 <ul id="downloads"></ul>
+<button id="zip" type="button" hidden>Unduh semua (.zip)</button>
+<p id="zip-status" role="status"></p>
 </section>
 <footer>Transfer langsung via WebRTC. Server pairing menyimpan data koneksi sementara. Isi file tetap dikirim langsung antarperangkat.</footer>
 </main>
