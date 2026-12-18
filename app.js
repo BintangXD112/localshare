@@ -67,6 +67,7 @@ function reset() {
   ui.incoming.hidden = true;
   ui.outgoing.hidden = true;
   ui.upload.hidden = true;
+  ui['file-count'].hidden = role !== 'sender';
   ui.transfer.hidden = downloads.length === 0;
   ui.remote.value = '';
   ui.local.textContent = '';
@@ -165,6 +166,7 @@ function attachChannel(current, dataChannel) {
 
 function selectRole(selectedRole) {
   role = selectedRole;
+  ui['file-count'].hidden = true;
   ui.roles.hidden = true;
   ui.connection.hidden = false;
   ui['switch-role'].hidden = false;
@@ -269,6 +271,7 @@ async function chooseDestination(useDisk) {
       }
       file.writer = writer;
       file.savedName = handle.name;
+      file.handle = handle;
     }
     file.ready = true;
     file.started = performance.now();
@@ -343,10 +346,12 @@ async function handleMessage(data, activeChannel) {
     if (file.writer) {
       await file.writer.close();
       if (receiving !== file) return;
+      downloads.push({ name: file.savedName, handle: file.handle });
       item.textContent = 'Tersimpan di disk: ' + file.savedName;
     } else {
-      const url = URL.createObjectURL(new Blob(file.parts, { type: 'application/octet-stream' }));
-      downloads.push(url);
+      const blob = new Blob(file.parts, { type: 'application/octet-stream' });
+      const url = URL.createObjectURL(blob);
+      downloads.push({ name: file.name, blob });
       const link = document.createElement('a');
       link.href = url;
       link.download = file.name;
@@ -354,6 +359,7 @@ async function handleMessage(data, activeChannel) {
       item.append(link);
     }
     ui.downloads.append(item);
+    ui.zip.hidden = downloads.length < 2;
     receiving = undefined;
     activeChannel.send(JSON.stringify({ type: 'saved' }));
     progress(file.writer ? 'File terverifikasi dan tersimpan.' : 'File terverifikasi dan siap diunduh.', 1);
@@ -400,6 +406,10 @@ async function sendFiles() {
     return;
   }
   ui.send.disabled = true;
+  let confirmed = 0;
+  const counter = ui['file-count'];
+  counter.hidden = false;
+  counter.textContent = '0/' + files.length + ' file terkirim · 0 berhasil';
   try {
     for (const file of files) {
       progress('Menunggu PC memilih lokasi untuk ' + file.name);
@@ -424,18 +434,67 @@ async function sendFiles() {
         start = end;
       }
       await sendAndWait(activeChannel, { type: 'end' }, 'saved');
+      confirmed++;
+      counter.textContent = confirmed + '/' + files.length + ' file terkirim · ' + confirmed + ' berhasil';
     }
     if (channel === activeChannel) {
       ui.files.value = '';
       progress(files.length + ' file diterima di PC.', 1);
     }
   } catch (error) {
-    if (channel === activeChannel) fail(error);
+    if (channel === activeChannel) {
+      counter.textContent = confirmed + '/' + files.length + ' file terkirim · ' + confirmed +
+        ' berhasil · ' + (files.length - confirmed) + ' belum terkonfirmasi';
+      fail(error);
+    }
   } finally {
     if (channel === activeChannel) ui.send.disabled = false;
   }
 }
 
+async function downloadZip() {
+  const snapshot = [...downloads];
+  ui.zip.disabled = true;
+  let writer;
+  try {
+    if (typeof window.showSaveFilePicker === 'function') {
+      const handle = await window.showSaveFilePicker({
+        suggestedName: 'localshare.zip',
+        types: [{ description: 'Arsip ZIP', accept: { 'application/zip': ['.zip'] } }],
+      });
+      writer = await handle.createWritable();
+    }
+    ui['zip-status'].textContent = 'Menyiapkan ZIP…';
+    const files = await Promise.all(snapshot.map(async entry => ({
+      name: entry.name,
+      blob: entry.blob ?? await entry.handle.getFile(),
+    })));
+    const { writeZip } = await import('./zip.mjs');
+    const chunks = [];
+    await writeZip(files, chunk => writer ? writer.write(chunk) : chunks.push(chunk), count => {
+      ui['zip-status'].textContent = 'Mengarsipkan file ' + count + ' dari ' + files.length + '…';
+    });
+    if (writer) {
+      await writer.close();
+    } else {
+      const url = URL.createObjectURL(new Blob(chunks, { type: 'application/zip' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'localshare.zip';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    }
+    ui['zip-status'].textContent = writer ? 'ZIP tersimpan.' : 'Unduhan ZIP dimulai.';
+  } catch (error) {
+    await writer?.abort().catch(() => {});
+    ui['zip-status'].textContent = error.name === 'AbortError' ? 'Unduhan ZIP dibatalkan.' :
+      'ZIP gagal dibuat. ' + error.message;
+  } finally {
+    ui.zip.disabled = false;
+  }
+}
+
+ui.zip.onclick = downloadZip;
 ui.receiver.onclick = startReceiver;
 ui.sender.onclick = startSender;
 ui.retry.onclick = () => role === 'sender' ? startSender() : startReceiver();
@@ -443,6 +502,7 @@ ui['switch-role'].onclick = () => {
   const previousRole = role;
   reset();
   role = undefined;
+  ui['file-count'].hidden = true;
   ui.roles.hidden = false;
   ui.connection.hidden = true;
   ui['switch-role'].hidden = true;
