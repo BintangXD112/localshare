@@ -5,6 +5,7 @@ const roomDuration = 180000;
 const allowedOrigins = new Set([
   'https://share.bintangxd.my.id',
   'https://simple-localshare.vercel.app',
+  'https://simple-localshare-9gwvyzcky-bintangxd112s-projects.vercel.app',
   'https://simple-localshare-pts57l60l-bintangxd112s-projects.vercel.app',
   'https://simple-localshare-513jntlsa-bintangxd112s-projects.vercel.app',
 ]);
