@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#f5f3eb">
+<title>Simple LocalShare</title>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<main>
+<header>
+<span class="mark" aria-hidden="true">⇄</span>
+<div><h1>Simple LocalShare</h1><p>Kirim file dari iPhone ke PC lewat Wi‑Fi.</p></div>
+</header>
+<section aria-labelledby="pair-title">
+<h2 id="pair-title">Hubungkan perangkat</h2>
+<p>Buka halaman ini di kedua perangkat pada jaringan lokal yang sama.</p>
+<div class="roles" id="roles">
+<button id="receiver" type="button">Terima di PC</button>
+<button id="sender" type="button">Kirim dari iPhone</button>
+</div>
+<div id="pairing" hidden>
+<div id="incoming" hidden>
+<form id="join">
+<label for="remote">Kode dari iPhone</label>
+<div class="code-row">
+<input id="remote" type="text" maxlength="12" placeholder="ABCD EFGH" spellcheck="false" autocapitalize="characters" autocomplete="off" required>
+<button id="apply" type="submit">Hubungkan</button>
+</div>
+</form>
+</div>
+<div id="outgoing" hidden>
+<p>Masukkan kode ini di PC. Kode berlaku 3 menit.</p>
+<output id="local" aria-label="Kode pairing"></output>
+<button id="copy" class="secondary" type="button">Salin kode</button>
+</div>
+</div>
+<div class="connection" id="connection" hidden>
+<strong id="stage"></strong>
+<p id="status" role="status" aria-live="polite"></p>
+</div>
+<div class="actions">
+<button id="retry" type="button" hidden>Coba lagi</button>
+<button id="switch-role" class="secondary" type="button" hidden>Ganti peran</button>
+</div>
+</section>
+<section id="transfer" aria-labelledby="transfer-title" hidden>
+<h2 id="transfer-title">Transfer file</h2>
+<div id="upload" hidden>
+<label for="files">Pilih file hingga 100 MiB per file</label>
+<input id="files" type="file" multiple>
+<button id="send" type="button">Kirim file</button>
+</div>
+<p id="progress-label" role="status"></p>
+<progress id="progress" max="1" value="0" aria-label="Progres transfer"></progress>
+<ul id="downloads"></ul>
+</section>
+<footer>Transfer langsung via WebRTC. Server pairing menyimpan data koneksi sementara. Isi file tetap dikirim langsung antarperangkat.</footer>
+</main>
+</body>
+</html>
